@@ -14,6 +14,26 @@ class PinotConfig(DBConfig):
     # Larger values → fewer segments → better IVF training & query perf.
     # 100_000 rows x 768-dim float32 ~= 300 MB in-memory.
     ingest_batch_size: int = 100_000
+    # When set, rows are produced to this Kafka cluster and consumed by a REALTIME table,
+    # so they become searchable as they arrive (needed for streaming cases).
+    kafka_bootstrap: str | None = None
+    # Partitions of the Kafka topic; Pinot consumes and indexes each partition in its own consuming segment.
+    kafka_partitions: int = 1
+    # Rows per realtime segment (`realtime.segment.flush.threshold.rows`); None keeps Pinot's default.
+    stream_flush_rows: int | None = None
+    # Pinot-side cap on Kafka consumption, rows/s for the topic (`topic.consumption.rate.limit`); None = unlimited.
+    consumption_rate_limit: int | None = None
+    # How the query vector travels in the SQL request:
+    #   array  - `ARRAY[0.1, ...]` decimal literal (works on every Pinot version)
+    #   base64 - `decodeFloat32Array(fromBase64('...'))`, little-endian float32 (StarTree Pinot)
+    #   params - binary `?` query parameters (prototype broker only)
+    vector_encoding: str = "array"
+    # `SET vectorApproximateDistance=true`: reuse HNSW scores for the ORDER BY distance (cosine only).
+    approximate_distance: bool = False
+    # `SET vectorUseRelativeDistance=<value>`; None leaves the server default.
+    relative_distance: bool | None = None
+    # Extra `SET key=value;` query options, e.g. ("vectorUseBoundedQueue=false",).
+    query_options: tuple[str, ...] = ()
 
     def to_dict(self) -> dict:
         return {
@@ -24,6 +44,14 @@ class PinotConfig(DBConfig):
             "username": self.username,
             "password": self.password.get_secret_value() if self.password else None,
             "ingest_batch_size": self.ingest_batch_size,
+            "kafka_bootstrap": self.kafka_bootstrap,
+            "kafka_partitions": self.kafka_partitions,
+            "stream_flush_rows": self.stream_flush_rows,
+            "consumption_rate_limit": self.consumption_rate_limit,
+            "vector_encoding": self.vector_encoding,
+            "approximate_distance": self.approximate_distance,
+            "relative_distance": self.relative_distance,
+            "query_options": self.query_options,
         }
 
 
@@ -34,12 +62,15 @@ class PinotHNSWConfig(BaseModel, DBCaseConfig):
     m: int = 16  # maxCon: max connections per node
     ef_construction: int = 100  # beamWidth: construction beam width
     ef: int | None = None  # ef_search: HNSW candidate list size at query time (default=k)
+    # Extra vector index properties, e.g. {"commitDocs": "10000"} for the realtime (mutable) index.
+    extra_index_params: dict[str, str] = {}
 
     def index_param(self) -> dict:
         return {
             "vectorIndexType": "HNSW",
             "maxCon": str(self.m),
             "beamWidth": str(self.ef_construction),
+            **self.extra_index_params,
         }
 
     def search_param(self) -> dict:

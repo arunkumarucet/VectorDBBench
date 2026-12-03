@@ -51,6 +51,81 @@ class PinotTypedDict(TypedDict):
             ),
         ),
     ]
+    kafka_bootstrap: Annotated[
+        str,
+        click.option(
+            "--kafka-bootstrap",
+            type=str,
+            default=None,
+            help="Kafka bootstrap servers. When set, ingest through Kafka into a REALTIME table.",
+        ),
+    ]
+    kafka_partitions: Annotated[
+        int,
+        click.option(
+            "--kafka-partitions",
+            type=int,
+            default=1,
+            show_default=True,
+            help="Partitions of the Kafka topic. Each partition is consumed and indexed by its own consuming segment.",
+        ),
+    ]
+    stream_flush_rows: Annotated[
+        int | None,
+        click.option(
+            "--stream-flush-rows",
+            type=int,
+            default=None,
+            help="Rows per realtime segment (realtime.segment.flush.threshold.rows). Unset keeps Pinot's default.",
+        ),
+    ]
+    consumption_rate_limit: Annotated[
+        int | None,
+        click.option(
+            "--consumption-rate-limit",
+            type=int,
+            default=None,
+            help="Pinot-side Kafka consumption cap in rows/s for the topic (topic.consumption.rate.limit).",
+        ),
+    ]
+    vector_encoding: Annotated[
+        str,
+        click.option(
+            "--vector-encoding",
+            type=click.Choice(["array", "base64", "params"]),
+            default="array",
+            show_default=True,
+            help=(
+                "Query vector encoding: SQL ARRAY literal, base64 float32 via decodeFloat32Array "
+                "(StarTree Pinot), or binary query parameters."
+            ),
+        ),
+    ]
+    approximate_distance: Annotated[
+        bool,
+        click.option(
+            "--approximate-distance/--no-approximate-distance",
+            default=False,
+            show_default=True,
+            help="SET vectorApproximateDistance=true: reuse HNSW scores for cosine ORDER BY.",
+        ),
+    ]
+    relative_distance: Annotated[
+        bool | None,
+        click.option(
+            "--relative-distance/--no-relative-distance",
+            default=None,
+            help="SET vectorUseRelativeDistance. Unset keeps the server default (true).",
+        ),
+    ]
+    query_option: Annotated[
+        tuple[str, ...],
+        click.option(
+            "--query-option",
+            multiple=True,
+            help="Extra query option as KEY=VALUE, sent as SET KEY=VALUE; Repeatable.",
+        ),
+    ]
 
 
 def _pinot_db_config(parameters: dict):
@@ -65,6 +140,14 @@ def _pinot_db_config(parameters: dict):
         username=parameters.get("username"),
         password=SecretStr(parameters["password"]) if parameters.get("password") else None,
         ingest_batch_size=parameters["ingest_batch_size"],
+        kafka_bootstrap=parameters.get("kafka_bootstrap"),
+        kafka_partitions=parameters.get("kafka_partitions") or 1,
+        stream_flush_rows=parameters.get("stream_flush_rows"),
+        consumption_rate_limit=parameters.get("consumption_rate_limit"),
+        vector_encoding=parameters.get("vector_encoding", "array"),
+        approximate_distance=parameters.get("approximate_distance", False),
+        relative_distance=parameters.get("relative_distance"),
+        query_options=tuple(parameters.get("query_option") or ()),
     )
 
 
@@ -78,7 +161,15 @@ def Pinot():
 # ---------------------------------------------------------------------------
 
 
-class PinotHNSWTypedDict(CommonTypedDict, PinotTypedDict, HNSWFlavor2): ...
+class PinotHNSWTypedDict(CommonTypedDict, PinotTypedDict, HNSWFlavor2):
+    index_param: Annotated[
+        tuple[str, ...],
+        click.option(
+            "--index-param",
+            multiple=True,
+            help="Extra HNSW index property as KEY=VALUE (e.g. commitDocs=10000). Repeatable.",
+        ),
+    ]
 
 
 @Pinot.command("hnsw")
@@ -93,6 +184,7 @@ def pinot_hnsw(**parameters: Unpack[PinotHNSWTypedDict]):
             m=parameters["m"],
             ef_construction=parameters["ef_construction"],
             ef=parameters["ef_runtime"],
+            extra_index_params=dict(p.split("=", 1) for p in parameters.get("index_param") or ()),
         ),
         **parameters,
     )

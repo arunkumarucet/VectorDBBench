@@ -1,5 +1,6 @@
 """Wrapper around Apache Pinot vector database over VectorDB"""
 
+import base64
 import json
 import logging
 import tempfile
@@ -9,6 +10,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import requests
 
 from ...filter import Filter, FilterOp
@@ -76,6 +78,19 @@ class Pinot(VectorDB):
         self._buffers_lock = threading.Lock()
         self._ingest_batch_size: int = db_config.get("ingest_batch_size", DEFAULT_INGEST_BATCH_SIZE)
 
+        # Streaming mode: rows go to a Kafka topic consumed by a REALTIME table, so they are
+        # searchable as soon as the consuming segment's vector index commits them.
+        self._kafka_bootstrap: str | None = db_config.get("kafka_bootstrap")
+        self._kafka_partitions: int = db_config.get("kafka_partitions") or 1
+        self._stream_flush_rows: int | None = db_config.get("stream_flush_rows")
+        self._consumption_rate_limit: int | None = db_config.get("consumption_rate_limit")
+        self._table_type = "REALTIME" if self._kafka_bootstrap else "OFFLINE"
+        self._time_field = "ts"
+        self._vector_encoding: str = db_config.get("vector_encoding", "array")
+        self._query_options: str = self._build_query_options(db_config)
+        self._producer = None
+        self._producer_lock = threading.Lock()
+
         self.session = None
 
         with requests.Session() as setup_session:
@@ -85,6 +100,8 @@ class Pinot(VectorDB):
             if drop_old:
                 self._delete_table(setup_session)
                 self._delete_schema(setup_session)
+                if self._kafka_bootstrap:
+                    self._recreate_topic()
 
             if not self._schema_exists(setup_session):
                 self._create_schema(setup_session)
@@ -101,10 +118,25 @@ class Pinot(VectorDB):
         if resp.status_code != 200:
             return False
         data = resp.json()
-        return bool(data.get("OFFLINE") or data.get("tables"))
+        return bool(data.get(self._table_type) or data.get("tables"))
+
+    def _recreate_topic(self):
+        """Drop and recreate the Kafka topic so a fresh table does not replay old rows."""
+        from confluent_kafka.admin import AdminClient, NewTopic
+
+        admin = AdminClient({"bootstrap.servers": self._kafka_bootstrap})
+        if self.table_name in admin.list_topics(timeout=10).topics:
+            for future in admin.delete_topics([self.table_name]).values():
+                future.result()
+            # Topic deletion is asynchronous on the broker side
+            while self.table_name in admin.list_topics(timeout=10).topics:
+                time.sleep(1)
+        for future in admin.create_topics([NewTopic(self.table_name, num_partitions=self._kafka_partitions)]).values():
+            future.result()
+        log.info(f"Recreated Kafka topic: {self.table_name}")
 
     def _delete_table(self, session: requests.Session):
-        resp = session.delete(f"{self._controller_url}/tables/{self.table_name}?type=offline")
+        resp = session.delete(f"{self._controller_url}/tables/{self.table_name}?type={self._table_type.lower()}")
         if resp.status_code not in (200, 404):
             log.warning(f"Failed to delete Pinot table {self.table_name}: {resp.text}")
         else:
@@ -138,6 +170,16 @@ class Pinot(VectorDB):
             "schemaName": self.table_name,
             "dimensionFieldSpecs": dimension_fields,
         }
+        if self._kafka_bootstrap:
+            # REALTIME tables require a time column
+            schema["dateTimeFieldSpecs"] = [
+                {
+                    "name": self._time_field,
+                    "dataType": "LONG",
+                    "format": "1:MILLISECONDS:EPOCH",
+                    "granularity": "1:MILLISECONDS",
+                }
+            ]
         resp = session.post(
             f"{self._controller_url}/schemas",
             json=schema,
@@ -192,6 +234,39 @@ class Pinot(VectorDB):
             },
             "metadata": {},
         }
+        if self._kafka_bootstrap:
+            # Flush thresholds stay at Pinot's defaults unless --stream-flush-rows is set.
+            table_config["tableType"] = "REALTIME"
+            table_config["segmentsConfig"]["timeColumnName"] = self._time_field
+            table_config["ingestionConfig"] = {
+                "streamIngestionConfig": {
+                    "streamConfigMaps": [
+                        {
+                            "streamType": "kafka",
+                            "stream.kafka.topic.name": self.table_name,
+                            "stream.kafka.broker.list": self._kafka_bootstrap,
+                            "stream.kafka.consumer.type": "lowlevel",
+                            "stream.kafka.consumer.factory.class.name": (
+                                "org.apache.pinot.plugin.stream.kafka40.KafkaConsumerFactory"
+                            ),
+                            "stream.kafka.decoder.class.name": (
+                                "org.apache.pinot.plugin.inputformat.json.JSONMessageDecoder"
+                            ),
+                            "stream.kafka.consumer.prop.auto.offset.reset": "smallest",
+                            **(
+                                {"realtime.segment.flush.threshold.rows": str(self._stream_flush_rows)}
+                                if self._stream_flush_rows
+                                else {}
+                            ),
+                            **(
+                                {"topic.consumption.rate.limit": str(self._consumption_rate_limit)}
+                                if self._consumption_rate_limit
+                                else {}
+                            ),
+                        }
+                    ]
+                }
+            }
         resp = session.post(
             f"{self._controller_url}/tables",
             json=table_config,
@@ -234,6 +309,8 @@ class Pinot(VectorDB):
         state.pop("_thread_local", None)
         state.pop("_buffers_lock", None)
         state.pop("_registered_buffers", None)
+        state.pop("_producer", None)
+        state.pop("_producer_lock", None)
         return state
 
     def __setstate__(self, state: dict) -> None:
@@ -241,6 +318,19 @@ class Pinot(VectorDB):
         self._thread_local = threading.local()
         self._buffers_lock = threading.Lock()
         self._registered_buffers = []
+        self._producer = None
+        self._producer_lock = threading.Lock()
+
+    def _get_producer(self):
+        """Create the Kafka producer lazily, once per process (it is thread-safe)."""
+        with self._producer_lock:
+            if self._producer is None:
+                from confluent_kafka import Producer
+
+                self._producer = Producer(
+                    {"bootstrap.servers": self._kafka_bootstrap, "linger.ms": 5, "compression.type": "lz4"}
+                )
+            return self._producer
 
     def _get_thread_buffer(self) -> list:
         """Return this thread's row buffer, creating and registering it on first access.
@@ -339,6 +429,9 @@ class Pinot(VectorDB):
         labels_data: list[str] | None = None,
         **kwargs: Any,
     ) -> tuple[int, Exception]:
+        if self._kafka_bootstrap:
+            return self._produce_embeddings(embeddings, metadata, labels_data)
+
         # Each thread has its own buffer; no locking needed here.
         pending = self._get_thread_buffer()
 
@@ -356,6 +449,55 @@ class Pinot(VectorDB):
 
         return len(embeddings), None
 
+    def _produce_embeddings(
+        self,
+        embeddings: list[list[float]],
+        metadata: list[int],
+        labels_data: list[str] | None,
+    ) -> tuple[int, Exception | None]:
+        """Produce rows to Kafka and wait for the broker ack, so an acknowledged insert is in the stream."""
+        try:
+            producer = self._get_producer()
+            now_ms = int(time.time() * 1000)
+            for i, (emb, meta) in enumerate(zip(embeddings, metadata, strict=False)):
+                row = {self._primary_field: meta, self._vector_field: list(emb), self._time_field: now_ms}
+                if self.with_scalar_labels and labels_data is not None:
+                    row[self._label_field] = labels_data[i]
+                while True:
+                    try:
+                        producer.produce(self.table_name, json.dumps(row).encode())
+                        break
+                    except BufferError:
+                        producer.poll(0.1)
+            remaining = producer.flush(60)
+            if remaining:
+                return 0, Exception(f"{remaining} Kafka messages not delivered within 60s")
+        except Exception as e:
+            log.warning(f"Pinot: failed to produce to Kafka: {e}")
+            return 0, e
+        return len(embeddings), None
+
+    @staticmethod
+    def _build_query_options(db_config: dict) -> str:
+        options = []
+        if db_config.get("approximate_distance"):
+            # Reuse the HNSW search's cosine scores instead of re-reading vectors (apache/pinot#20073).
+            options.append("SET vectorApproximateDistance=true; ")
+        if db_config.get("relative_distance") is not None:
+            options.append(f"SET vectorUseRelativeDistance={str(db_config['relative_distance']).lower()}; ")
+        options.extend(f"SET {option}; " for option in db_config.get("query_options") or ())
+        return "".join(options)
+
+    def _vector_sql(self, query: list[float], allow_params: bool = True) -> str:
+        """SQL expression for the query vector in the configured encoding."""
+        if allow_params and self._vector_encoding == "params":
+            return "?"
+        if self._vector_encoding == "base64":
+            # Broker folds this into a DOUBLE_ARRAY literal at compile time (startree-pinot#5560)
+            b64 = base64.b64encode(np.asarray(query, dtype="<f4").tobytes()).decode()
+            return f"decodeFloat32Array(fromBase64('{b64}'))"
+        return f"ARRAY[{','.join(str(v) for v in query)}]"
+
     def search_embedding(
         self,
         query: list[float],
@@ -365,7 +507,7 @@ class Pinot(VectorDB):
     ) -> list[int]:
         assert self.session is not None, "Session not initialized"
 
-        query_arr = ",".join(str(v) for v in query)
+        vec_sql = self._vector_sql(query)
         dist_fn, order = self._get_query_distance_fn()
 
         search_params = self.case_config.search_param()
@@ -381,7 +523,7 @@ class Pinot(VectorDB):
                 f"SELECT {self._primary_field} "
                 f"FROM {self.table_name} "
                 f"{where}"
-                f"ORDER BY {dist_fn}({self._vector_field}, ARRAY[{query_arr}]) {order} "
+                f"ORDER BY {dist_fn}({self._vector_field}, {self._vector_sql(query, allow_params=False)}) {order} "
                 f"LIMIT {k}"
             )
         else:
@@ -391,16 +533,21 @@ class Pinot(VectorDB):
             ef = search_params.get("ef") or k
             extra = f" AND {filter_clause}" if filter_clause else ""
             sql = (
-                f"SELECT {self._primary_field} "
+                f"{self._query_options}SELECT {self._primary_field} "
                 f"FROM {self.table_name} "
-                f"WHERE vectorSimilarity({self._vector_field}, ARRAY[{query_arr}], {ef}){extra} "
-                f"ORDER BY {dist_fn}({self._vector_field}, ARRAY[{query_arr}]) {order} "
+                f"WHERE vectorSimilarity({self._vector_field}, {vec_sql}, {ef}){extra} "
+                f"ORDER BY {dist_fn}({self._vector_field}, {vec_sql}) {order} "
                 f"LIMIT {k}"
             )
 
+        body: dict = {"sql": sql}
+        if self._vector_encoding == "params" and nprobe is None:
+            # Send the vector once as little-endian float32, bound to both `?` placeholders
+            vec = {"type": "FLOAT_VECTOR", "value": base64.b64encode(np.asarray(query, dtype="<f4").tobytes()).decode()}
+            body = {"sql": sql, "parameters": [vec, vec]}
         resp = self.session.post(
             f"{self._broker_url}/query/sql",
-            json={"sql": sql},
+            json=body,
             headers={"Content-Type": "application/json"},
             timeout=timeout,
         )

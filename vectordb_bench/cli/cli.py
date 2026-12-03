@@ -250,6 +250,8 @@ def get_custom_case_config(parameters: dict) -> dict:
         custom_case_config = {
             "insert_rate": parameters["streaming_insert_rate"],
         }
+        copy_if_not_none(custom_case_config, parameters, "streaming_search_stages", "search_stages")
+        copy_if_not_none(custom_case_config, parameters, "streaming_concurrencies", "concurrencies")
     elif parameters["case_type"] == "CloudPayloadSearchCase":
         custom_case_config = {
             "payload_profile": parameters["payload_profile"],
@@ -426,6 +428,25 @@ class CommonTypedDict(TypedDict):
             default=config.DEFAULT_STREAMING_INSERT_RATE,
             show_default=True,
             help="Rows inserted per second for StreamingPerformanceCase",
+        ),
+    ]
+    streaming_search_stages: Annotated[
+        str | None,
+        click.option(
+            "--streaming-search-stages",
+            type=str,
+            default=None,
+            help="JSON list of insert fractions to search at, e.g. '[0.1, 0.2, ..., 0.9]' (the standard_2025 "
+            "leaderboard). Unset keeps the case default.",
+        ),
+    ]
+    streaming_concurrencies: Annotated[
+        str | None,
+        click.option(
+            "--streaming-concurrencies",
+            type=str,
+            default=None,
+            help="JSON list of search concurrencies per stage, e.g. '[5, 10, 20]'. Unset keeps the case default.",
         ),
     ]
     search_serial: Annotated[
