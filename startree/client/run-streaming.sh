@@ -9,10 +9,10 @@ set -euo pipefail
 WORK=${1:?usage: run-streaming.sh <work dir> <pinot host> <insert rate> [k] [extra args...]}
 PINOT_HOST=${2:?pinot host required}
 RATE=${3:?insert rate required}
-# k is per segment. 80K-row segments (~480 MB: each 768-dim vector is stored in the column and in the HNSW files,
-# ~6 KB/row) give ~125 segments at 10M, so k=15 gathers about as many candidates as k=100 over 17 segments.
-K=${4:-15}
-FLUSH_ROWS=80000
+# k is per segment. 150K-row segments (~900 MB: each 768-dim vector is stored in the column and in the HNSW files,
+# ~6 KB/row) give ~67 segments at 10M, so k=25 gathers about as many candidates as k=100 over 17 segments.
+K=${4:-25}
+FLUSH_ROWS=150000
 shift $(($# < 4 ? $# : 4))
 PRIVATE_IP=$(hostname -I | awk '{print $1}')
 LABEL=startree-k$K-$RATE

@@ -9,8 +9,8 @@ published `standard_2025` leaderboard, so results compare with `vectordb_bench/r
 | Client | 8 vCPU / 32 GB (e.g. m6i.2xlarge, Xeon 8375C like the leaderboard client) | Kafka + VectorDBBench |
 
 Ingestion is Kafka pull: the client produces rows at the target rate, and Pinot consumes them into a REALTIME table.
-`run-streaming.sh` seals a segment every 80K rows (`--stream-flush-rows`), ~480 MB each since every 768-dim vector
-is stored in the column and in the HNSW files (~6 KB/row). Cohere 10M ends up with ~125 segments. HNSW builds on
+`run-streaming.sh` seals a segment every 150K rows (`--stream-flush-rows`), ~900 MB each since every 768-dim vector
+is stored in the column and in the HNSW files (~6 KB/row). Cohere 10M ends up with ~67 segments. HNSW builds on
 8 threads (`buildThreads`, `concurrentMerge`), and consumption continues while a segment seals
 (`--pauseless-consumption`).
 Kafka runs on the client node, so the database node only runs Pinot.
@@ -44,7 +44,7 @@ sudo dnf install -y git python3.12
 git clone -b <branch> https://github.com/<fork>/VectorDBBench.git && cd VectorDBBench
 startree/client/setup-client.sh /data/vdbb
 
-# One run per insert rate (k = per-segment HNSW search width; 15 by default, ~125 segments at 10M)
+# One run per insert rate (k = per-segment HNSW search width; 25 by default, ~67 segments at 10M)
 startree/client/run-streaming.sh /data/vdbb <database private IP> 500
 startree/client/run-streaming.sh /data/vdbb <database private IP> 1000
 ```
