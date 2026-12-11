@@ -61,4 +61,5 @@ Watch client CPU during the search stages (`mpstat 5`). If the client saturates,
 | `--relative-distance/--no-relative-distance` | `SET vectorUseRelativeDistance` |
 | `--query-option K=V`, `--index-param K=V` | Extra query options and HNSW index properties |
 | `--stream-flush-rows`, `--consumption-rate-limit` | Realtime segment size and Pinot-side consumption cap (both unset by default) |
+| `--pauseless-consumption` | Keep consuming while the previous segment seals (`pauselessConsumptionEnabled`) |
 | `--streaming-search-stages`, `--streaming-concurrencies` | Streaming case stages and concurrencies (any database) |

@@ -47,11 +47,15 @@ wait_ready() {
   return 1
 }
 
-# StarTree's controller defaults broker audit logging to the full request body (up to 64 KB per query). Cap it at
-# 1000 bytes like the query log; a longer body is replaced by a truncation marker.
-cap_audit_log() {
+# Cluster configs:
+# - StarTree's controller defaults broker audit logging to the full request body (up to 64 KB per query). Cap it
+#   at 1000 bytes like the query log; a longer body is replaced by a truncation marker.
+# - A 586K-row Cohere segment takes ~7 minutes to build and upload. The controller rejects any commit slower than
+#   max.segment.completion.time.millis (default 5 minutes), and the server then rebuilds the whole segment.
+set_cluster_configs() {
   curl -sf -X POST "$CONTROLLER/cluster/configs" -H 'Content-Type: application/json' \
-    -d '{"pinot.audit.broker.request.payload.size.max.bytes":"1000"}' > /dev/null
+    -d '{"pinot.audit.broker.request.payload.size.max.bytes":"1000","max.segment.completion.time.millis":"1800000"}' \
+    > /dev/null
 }
 
 # Fails unless every component booted its StarTree starter.
@@ -69,7 +73,7 @@ main() {
   write_config
   launch
   wait_ready
-  cap_audit_log
+  set_cluster_configs
   verify_starters
   echo "StarTree Pinot ready: controller $CONTROLLER, broker $BROKER (log: $DATA/quickstart.log)"
 }
