@@ -23,6 +23,8 @@ class PinotConfig(DBConfig):
     stream_flush_rows: int | None = None
     # Pinot-side cap on Kafka consumption, rows/s for the topic (`topic.consumption.rate.limit`); None = unlimited.
     consumption_rate_limit: int | None = None
+    # Keep consuming into the next segment while the previous one seals (`pauselessConsumptionEnabled`).
+    pauseless_consumption: bool = False
     # How the query vector travels in the SQL request:
     #   array  - `ARRAY[0.1, ...]` decimal literal (works on every Pinot version)
     #   base64 - `decodeFloat32Array(fromBase64('...'))`, little-endian float32 (StarTree Pinot)
@@ -48,6 +50,7 @@ class PinotConfig(DBConfig):
             "kafka_partitions": self.kafka_partitions,
             "stream_flush_rows": self.stream_flush_rows,
             "consumption_rate_limit": self.consumption_rate_limit,
+            "pauseless_consumption": self.pauseless_consumption,
             "vector_encoding": self.vector_encoding,
             "approximate_distance": self.approximate_distance,
             "relative_distance": self.relative_distance,

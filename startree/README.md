@@ -9,6 +9,9 @@ published `standard_2025` leaderboard, so results compare with `vectordb_bench/r
 | Client | 8 vCPU / 32 GB (e.g. m6i.2xlarge, Xeon 8375C like the leaderboard client) | Kafka + VectorDBBench |
 
 Ingestion is Kafka pull: the client produces rows at the target rate, and Pinot consumes them into a REALTIME table.
+At 768 dimensions a consuming segment seals every ~586K rows (450M values per column), so Cohere 10M seals ~17
+times. A default seal rebuilds HNSW on 1 thread (~15 minutes) and pauses consumption, so `run-streaming.sh` builds
+on 8 threads (`buildThreads`, `concurrentMerge`) and keeps consuming during the seal (`--pauseless-consumption`).
 Kafka runs on the client node, so the database node only runs Pinot.
 
 Security group: client → database on 8000 (broker) and 9000 (controller); database → client on 19092 (Kafka).

@@ -84,6 +84,7 @@ class Pinot(VectorDB):
         self._kafka_partitions: int = db_config.get("kafka_partitions") or 1
         self._stream_flush_rows: int | None = db_config.get("stream_flush_rows")
         self._consumption_rate_limit: int | None = db_config.get("consumption_rate_limit")
+        self._pauseless_consumption: bool = db_config.get("pauseless_consumption", False)
         self._table_type = "REALTIME" if self._kafka_bootstrap else "OFFLINE"
         self._time_field = "ts"
         self._vector_encoding: str = db_config.get("vector_encoding", "array")
@@ -264,7 +265,8 @@ class Pinot(VectorDB):
                                 else {}
                             ),
                         }
-                    ]
+                    ],
+                    "pauselessConsumptionEnabled": self._pauseless_consumption,
                 }
             }
         resp = session.post(

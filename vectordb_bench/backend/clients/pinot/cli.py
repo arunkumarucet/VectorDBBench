@@ -88,6 +88,15 @@ class PinotTypedDict(TypedDict):
             help="Pinot-side Kafka consumption cap in rows/s for the topic (topic.consumption.rate.limit).",
         ),
     ]
+    pauseless_consumption: Annotated[
+        bool,
+        click.option(
+            "--pauseless-consumption",
+            is_flag=True,
+            default=False,
+            help="Keep consuming while the previous segment seals (pauselessConsumptionEnabled).",
+        ),
+    ]
     vector_encoding: Annotated[
         str,
         click.option(
@@ -144,6 +153,7 @@ def _pinot_db_config(parameters: dict):
         kafka_partitions=parameters.get("kafka_partitions") or 1,
         stream_flush_rows=parameters.get("stream_flush_rows"),
         consumption_rate_limit=parameters.get("consumption_rate_limit"),
+        pauseless_consumption=parameters.get("pauseless_consumption", False),
         vector_encoding=parameters.get("vector_encoding", "array"),
         approximate_distance=parameters.get("approximate_distance", False),
         relative_distance=parameters.get("relative_distance"),

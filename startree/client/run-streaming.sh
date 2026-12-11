@@ -22,6 +22,7 @@ mkdir -p "$DATASET_LOCAL_DIR" "$RESULTS_LOCAL_DIR"
   --controller-host "$PINOT_HOST" --controller-port 9000 --broker-host "$PINOT_HOST" --broker-port 8000 \
   --kafka-bootstrap "$PRIVATE_IP:19092" \
   --vector-encoding base64 --approximate-distance \
+  --pauseless-consumption --index-param buildThreads=8 --index-param concurrentMerge=true \
   --m 16 --ef-construction 100 --ef-runtime "$K" --k 100 \
   --case-type StreamingPerformanceCase --dataset-with-size-type "Large Cohere (768dim, 10M)" \
   --streaming-insert-rate "$RATE" \
