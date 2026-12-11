@@ -252,6 +252,8 @@ def get_custom_case_config(parameters: dict) -> dict:
         }
         copy_if_not_none(custom_case_config, parameters, "streaming_search_stages", "search_stages")
         copy_if_not_none(custom_case_config, parameters, "streaming_concurrencies", "concurrencies")
+        if parameters["case_type"] == "StreamingPerformanceCase":
+            custom_case_config["dataset_with_size_type"] = dataset_with_size_type
     elif parameters["case_type"] == "CloudPayloadSearchCase":
         custom_case_config = {
             "payload_profile": parameters["payload_profile"],
