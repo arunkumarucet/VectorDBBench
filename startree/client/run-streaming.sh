@@ -9,7 +9,10 @@ set -euo pipefail
 WORK=${1:?usage: run-streaming.sh <work dir> <pinot host> <insert rate> [k] [extra args...]}
 PINOT_HOST=${2:?pinot host required}
 RATE=${3:?insert rate required}
-K=${4:-100}
+# k is per segment. 80K-row segments (~480 MB: each 768-dim vector is stored in the column and in the HNSW files,
+# ~6 KB/row) give ~125 segments at 10M, so k=15 gathers about as many candidates as k=100 over 17 segments.
+K=${4:-15}
+FLUSH_ROWS=80000
 shift $(($# < 4 ? $# : 4))
 PRIVATE_IP=$(hostname -I | awk '{print $1}')
 LABEL=startree-k$K-$RATE
@@ -20,7 +23,7 @@ mkdir -p "$DATASET_LOCAL_DIR" "$RESULTS_LOCAL_DIR"
 
 "$WORK/venv/bin/vectordbbench" pinot hnsw \
   --controller-host "$PINOT_HOST" --controller-port 9000 --broker-host "$PINOT_HOST" --broker-port 8000 \
-  --kafka-bootstrap "$PRIVATE_IP:19092" \
+  --kafka-bootstrap "$PRIVATE_IP:19092" --stream-flush-rows "$FLUSH_ROWS" \
   --vector-encoding base64 --approximate-distance \
   --pauseless-consumption --index-param buildThreads=8 --index-param concurrentMerge=true \
   --m 16 --ef-construction 100 --ef-runtime "$K" --k 100 \
